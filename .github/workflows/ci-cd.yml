@@ -71,7 +71,8 @@ jobs:
           set -euo pipefail
           release_dir="$RUNNER_TEMP/frontend-release"
           mkdir -p "$release_dir"
-          cp -a .next node_modules public package.json package-lock.json next.config.ts ecosystem.config.cjs "$release_dir/"
+          cp -a .next public package.json package-lock.json next.config.ts ecosystem.config.cjs "$release_dir/"
+          rm -rf "$release_dir/.next/cache"
 
       - name: Upload production release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -144,16 +145,29 @@ jobs:
             NumberOfPasswordPrompts 1
             StrictHostKeyChecking yes
             UserKnownHostsFile $HOME/.ssh/known_hosts
+            ServerAliveInterval 30
+            ServerAliveCountMax 6
           EOF
           chmod 600 "$HOME/.ssh/config" "$HOME/.ssh/deploy_password" "$HOME/.ssh/known_hosts"
           ssh production true
 
       - name: Stage immutable release
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           release_dir="$RELEASE_ROOT/$RELEASE_ID"
           ssh production "install -d -m 0755 '$release_dir'"
-          rsync -a -e ssh "$RUNNER_TEMP/frontend-release/" "production:$release_dir/"
+          rsync -az --no-owner --no-group -e ssh "$RUNNER_TEMP/frontend-release/" "production:$release_dir/"
+
+      - name: Install locked dependencies on the server
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          ssh production bash -s -- "$RELEASE_ID" <<'REMOTE'
+          set -euo pipefail
+          cd "/var/www/frontend/rechelist-releases/$1"
+          bash -lc 'npm ci --no-audit --no-fund'
+          REMOTE
 
       - name: Link persistent environment and verify server runtime
         run: |

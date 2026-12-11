@@ -39,7 +39,7 @@ The repository has no PM2 ecosystem file today. The added `ecosystem.config.cjs`
 
 ## Behavior and rollback
 
-Deployments transfer a built artifact into a new release, link the shared `.env`, atomically switch `current`, reload the named PM2 process, then check the configured public URL. There is no `rsync --delete`, no server-side build, no SQL/ZIP/log upload, and no automatic database migration. A failed health check restores the previous symlink and reloads the old release. Keep old release directories until a later release is verified; prune them manually.
+Deployments transfer a built artifact (`.next` without its cache, `public`, and package files, but not `node_modules`) into a new release, run `npm ci` there on the server (the runner-to-server link is too slow to upload `node_modules`), link the shared `.env`, atomically switch `current`, reload the named PM2 process, then check the configured public URL. There is no `rsync --delete`, no server-side build, no SQL/ZIP/log upload, and no automatic database migration. A failed health check restores the previous symlink and reloads the old release. Keep old release directories until a later release is verified; prune them manually.
 
 If a deployment fails, inspect `pm2 status` and `pm2 logs "RECHELIST - Next" --lines 50` as the deploy account, then check the Nginx upstream and the shared environment file without printing its contents. To manually roll back, point `/var/www/frontend/rechelist-releases/current` to a previous release and run `pm2 reload "RECHELIST - Next" --update-env` (`startOrReload ... --only` does not restart this process on the server's PM2 6).
 
