@@ -80,6 +80,7 @@ jobs:
         with:
           name: rechelist-frontend-${{ github.sha }}-${{ github.run_id }}
           path: ${{ runner.temp }}/frontend-release
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 2
 
