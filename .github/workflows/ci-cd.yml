@@ -1,0 +1,231 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rechelist-frontend-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Validate required build configuration
+        env:
+          SERVER_API_URL: ${{ vars.PROD_SERVER_API_URL }}
+          NEXT_PUBLIC_SITE_URL: ${{ vars.PROD_SITE_URL }}
+          NEXT_PUBLIC_SERVER_IMAGE_URL: ${{ vars.PROD_SERVER_IMAGE_URL }}
+          API_KEY: ${{ github.event_name == 'pull_request' && 'ci-placeholder' || secrets.PROD_API_KEY }}
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          for name in SERVER_API_URL NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_SERVER_IMAGE_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Set the $name-backed GitHub Actions variable documented in DEPLOYMENT.md."
+              exit 1
+            fi
+          done
+          if [[ "$IS_PULL_REQUEST" != "true" && -z "$API_KEY" ]]; then
+            echo "::error::Set the PROD_API_KEY GitHub Actions secret."
+            exit 1
+          fi
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        env:
+          SERVER_API_URL: ${{ vars.PROD_SERVER_API_URL }}
+          API_KEY: ${{ github.event_name == 'pull_request' && 'ci-placeholder' || secrets.PROD_API_KEY }}
+          NEXT_PUBLIC_SITE_URL: ${{ vars.PROD_SITE_URL }}
+          NEXT_PUBLIC_SERVER_IMAGE_URL: ${{ vars.PROD_SERVER_IMAGE_URL }}
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Assemble production release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          release_dir="$RUNNER_TEMP/frontend-release"
+          mkdir -p "$release_dir"
+          cp -a .next node_modules public package.json package-lock.json next.config.ts ecosystem.config.cjs "$release_dir/"
+
+      - name: Upload production release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rechelist-frontend-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/frontend-release
+          if-no-files-found: error
+          retention-days: 2
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: ci
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: rechelist-frontend-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}
+      RELEASE_ROOT: /var/www/frontend/rechelist-releases
+      CURRENT_LINK: /var/www/frontend/rechelist-releases/current
+
+    steps:
+      - name: Validate frontend health URL
+        env:
+          PROD_FRONTEND_HEALTH_URL: ${{ vars.PROD_FRONTEND_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PROD_FRONTEND_HEALTH_URL" ]]; then
+            echo "::error::Set PROD_FRONTEND_HEALTH_URL to the production site's HTTPS root URL."
+            exit 1
+          fi
+
+      - name: Download production release
+        uses: actions/download-artifact@v8
+        with:
+          name: rechelist-frontend-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/frontend-release
+
+      - name: Configure SSH
+        env:
+          PROD_SSH_HOST: ${{ vars.PROD_SSH_HOST }}
+          PROD_SSH_USER: ${{ vars.PROD_SSH_USER }}
+          PROD_SSH_PASSWORD: ${{ secrets.PROD_SSH_PASSWORD }}
+          PROD_SSH_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PROD_SSH_HOST" || -z "$PROD_SSH_USER" || -z "$PROD_SSH_PASSWORD" || -z "$PROD_SSH_KNOWN_HOSTS" ]]; then
+            echo "::error::Configure the production SSH host/user variables and password/known-hosts secrets."
+            exit 1
+          fi
+          install -m 700 -d "$HOME/.ssh"
+          umask 077
+          printf '%s' "$PROD_SSH_PASSWORD" > "$HOME/.ssh/deploy_password"
+          printf '#!/bin/sh\ncat "%s"\n' "$HOME/.ssh/deploy_password" > "$HOME/.ssh/askpass.sh"
+          chmod 700 "$HOME/.ssh/askpass.sh"
+          echo "SSH_ASKPASS=$HOME/.ssh/askpass.sh" >> "$GITHUB_ENV"
+          echo "SSH_ASKPASS_REQUIRE=force" >> "$GITHUB_ENV"
+          export SSH_ASKPASS="$HOME/.ssh/askpass.sh" SSH_ASKPASS_REQUIRE=force
+          printf '%s\n' "$PROD_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          cat > "$HOME/.ssh/config" <<EOF
+          Host production
+            HostName $PROD_SSH_HOST
+            User $PROD_SSH_USER
+            PreferredAuthentications password
+            PubkeyAuthentication no
+            NumberOfPasswordPrompts 1
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $HOME/.ssh/known_hosts
+          EOF
+          chmod 600 "$HOME/.ssh/config" "$HOME/.ssh/deploy_password" "$HOME/.ssh/known_hosts"
+          ssh production true
+
+      - name: Stage immutable release
+        run: |
+          set -euo pipefail
+          release_dir="$RELEASE_ROOT/$RELEASE_ID"
+          ssh production "install -d -m 0755 '$release_dir'"
+          rsync -a -e ssh "$RUNNER_TEMP/frontend-release/" "production:$release_dir/"
+
+      - name: Link persistent environment and verify server runtime
+        run: |
+          set -euo pipefail
+          ssh production bash -s -- "$RELEASE_ID" <<'REMOTE'
+          set -euo pipefail
+          release_id=$1
+          release="/var/www/frontend/rechelist-releases/$release_id"
+          shared="/var/www/frontend/rechelist-shared"
+          current="/var/www/frontend/rechelist-releases/current"
+          test -d "$release"
+          test -L "$current"
+          test -f "$shared/.env"
+          test ! -e "$release/.env"
+          ln -s "$shared/.env" "$release/.env"
+          bash -lc 'node -e '\''const [major, minor] = process.versions.node.split(".").map(Number); if (major < 20 || (major === 20 && minor < 9)) process.exit(1);'\'' && npm --version && command -v pm2'
+          REMOTE
+
+      - name: Remember active release and switch
+        id: switch
+        run: |
+          set -euo pipefail
+          previous="$(ssh production "readlink -f '$CURRENT_LINK'")"
+          if [[ -z "$previous" ]]; then
+            echo "::error::No existing frontend release is available as a rollback target."
+            exit 1
+          fi
+          printf 'previous=%s\n' "$previous" >> "$GITHUB_OUTPUT"
+          ssh production "ln -s '$RELEASE_ROOT/$RELEASE_ID' '$RELEASE_ROOT/.current-$RELEASE_ID' && mv -Tf '$RELEASE_ROOT/.current-$RELEASE_ID' '$CURRENT_LINK'"
+          printf 'changed=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Reload only the frontend PM2 process
+        run: |
+          set -euo pipefail
+          ssh production 'bash -lc "bash -s"' <<'REMOTE'
+          set -euo pipefail
+          cd /var/www/frontend/rechelist
+          if pm2 describe "RECHELIST - Next" >/dev/null 2>&1; then
+            pm2 reload "RECHELIST - Next" --update-env
+          else
+            pm2 start ecosystem.config.cjs --only "RECHELIST - Next" --update-env
+          fi
+          pm2 save
+          REMOTE
+
+      - name: Check production frontend
+        env:
+          PROD_FRONTEND_HEALTH_URL: ${{ vars.PROD_FRONTEND_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          if ! curl --fail --silent --show-error --output /dev/null \
+            --retry 6 --retry-connrefused --retry-delay 5 --max-time 15 \
+            "$PROD_FRONTEND_HEALTH_URL"; then
+            echo "::error::Frontend health check failed. Check PM2 process 'RECHELIST - Next', its logs, the shared .env, and the Nginx upstream at 127.0.0.1:3001."
+            exit 1
+          fi
+
+      - name: Roll back frontend release after failed health check
+        if: failure() && steps.switch.outputs.changed == 'true'
+        env:
+          PREVIOUS_RELEASE: ${{ steps.switch.outputs.previous }}
+        run: |
+          set -euo pipefail
+          ssh production "ln -s '$PREVIOUS_RELEASE' '$RELEASE_ROOT/.rollback-$RELEASE_ID' && mv -Tf '$RELEASE_ROOT/.rollback-$RELEASE_ID' '$CURRENT_LINK'"
+          ssh production 'bash -lc "bash -s"' <<'REMOTE'
+          set -euo pipefail
+          cd /var/www/frontend/rechelist
+          if pm2 describe "RECHELIST - Next" >/dev/null 2>&1; then
+            pm2 reload "RECHELIST - Next" --update-env
+          else
+            pm2 start ecosystem.config.cjs --only "RECHELIST - Next" --update-env
+          fi
+          pm2 save
+          REMOTE
+          echo "::error::The frontend release was rolled back. Inspect 'pm2 logs \"RECHELIST - Next\" --lines 50' as the deploy account."
