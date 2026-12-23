@@ -3,21 +3,26 @@
 import { Phone } from 'lucide-react'
 import { SiWhatsapp, SiInstagram } from 'react-icons/si'
 
+const WHATSAPP_NUMBER = '918288037775'
+const WHATSAPP_MESSAGE =
+  'Hi! I found your website and would like to know more about your services.'
+const WHATSAPP_URL = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(WHATSAPP_MESSAGE)}`
+
 export default function FloatingCTA() {
   return (
     <>
       {/* ---------------- DESKTOP FLOATING CTA ---------------- */}
       <div className="hidden md:flex md:flex-col fixed right-0 top-1/2 -translate-y-1/2 z-50 space-y-3">
-        
         {/* WhatsApp CTA */}
         <div className="relative w-12 h-12">
           <a
-            href="https://wa.me/919216599595"
+            href={WHATSAPP_URL}
             target="_blank"
+            rel="noopener noreferrer"
             className="group absolute right-0 top-0 w-12 h-12"
           >
             {/* Text that expands left */}
-            <span className="absolute right-12 justify-center rounded-l-full h-12 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-3 py-2 bg-green-500 text-white rounded-l-full text-sm font-semibold whitespace-nowrap">
+            <span className="absolute right-12 flex items-center justify-center rounded-l-full h-12 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-3 py-2 bg-green-500 text-white text-sm font-semibold whitespace-nowrap">
               WhatsApp Us
             </span>
             {/* Icon stays pinned to right */}
@@ -30,7 +35,7 @@ export default function FloatingCTA() {
         {/* Call CTA */}
         <div className="relative w-12 h-12">
           <a
-            href="tel:+919216599595"
+            href="tel:+918288037775"
             className="group absolute right-0 top-0 w-12 h-12"
           >
             <span className="absolute h-12 right-12 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 transition px-3 py-2 bg-[#6b0f12] text-white rounded-l-full text-sm font-semibold whitespace-nowrap">
@@ -41,15 +46,15 @@ export default function FloatingCTA() {
             </div>
           </a>
         </div>
-
       </div>
 
       {/* ---------------- MOBILE BOTTOM STICKY CTA ---------------- */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white border-t shadow-lg">
         <div className="flex justify-around items-center py-3">
-
           <a
-            href="https://wa.me/919216599595"
+            href={WHATSAPP_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             className="flex flex-col items-center text-green-500 text-xs font-semibold"
           >
             <SiWhatsapp size={26} />
@@ -71,7 +76,6 @@ export default function FloatingCTA() {
             <SiInstagram size={24} />
             Instagram
           </a> */}
-
         </div>
       </div>
     </>
